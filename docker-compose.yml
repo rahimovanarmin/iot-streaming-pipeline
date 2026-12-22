@@ -37,5 +37,17 @@ services:
       timeout: 5s
       retries: 10
 
+  producer:
+    build: .
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REPLAY_SPEED: ${REPLAY_SPEED:-60}
+    volumes:
+      - ./data:/app/data
+    command: ["sh", "-c", "python src/generate_events.py && python src/producer.py"]
+
 volumes:
   postgres_data:
