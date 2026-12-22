@@ -1,0 +1,17 @@
+{
+  "expected_events": 1200,
+  "accepted": 1158,
+  "late": 30,
+  "dead_letters": 12,
+  "windows": 100,
+  "database_events": 1200,
+  "window_mismatches": 0,
+  "late_id_match": true,
+  "dead_letter_id_match": true,
+  "processed_id_match": true,
+  "sink_elapsed_seconds": 11.239949,
+  "sink_events_per_second": 106.67,
+  "passed": true,
+  "mode": "benchmark",
+  "replay_speed": 0
+}

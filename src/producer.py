@@ -1,98 +1,77 @@
+"""Read the saved replay, send in arrival order, confirm delivery."""
+import argparse
 import json
+import math
 import os
 import time
 
-from confluent_kafka import Producer, KafkaError, KafkaException
-from confluent_kafka.admin import AdminClient, NewTopic
+from confluent_kafka import Producer
+
+from src.generate_events import write_replay
+from src.kafka_setup import BOOTSTRAP_SERVERS, TOPIC, create_topic
 
 
-BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
-TOPIC = "sensor-events"
-REPLAY_FILE = "data/replay.jsonl"
-REPLAY_SPEED = float(os.getenv("REPLAY_SPEED", "60"))
-
-
-def create_topic():
-    admin = AdminClient({
-        "bootstrap.servers": BOOTSTRAP_SERVERS
-    })
-
-    results = admin.create_topics([
-        NewTopic(TOPIC, num_partitions=3, replication_factor=1)
-    ])
-
-    for future in results.values():
-        try:
-            future.result()
-        except KafkaException as exc:
-            if exc.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
-                raise
-
-
-def replay_events():
-    if REPLAY_SPEED < 0:
-        raise ValueError("Replay speed cannot be negative")
-
+def replay_events(path, speed):
+    if not math.isfinite(speed) or speed < 0:
+        raise ValueError("Replay speed must be nonnegative (0 = unthrottled)")
     create_topic()
-
     producer = Producer({
         "bootstrap.servers": BOOTSTRAP_SERVERS,
         "enable.idempotence": True,
         "acks": "all",
+        "partitioner": "consistent_random",
     })
-
-    errors = []
     delivered = 0
+    errors = []
 
-    def delivery_callback(error, message):
+    def on_delivery(error, message):
         nonlocal delivered
-
         if error:
             errors.append(str(error))
         else:
             delivered += 1
 
-    start_time = time.monotonic()
-
-    with open(REPLAY_FILE, encoding="utf-8") as file:
+    start = time.monotonic()
+    sent = 0
+    with open(path, encoding="utf-8") as file:
         for line in file:
-            event = json.loads(line)
-
-            if REPLAY_SPEED > 0:
-                target = event["arrival_seconds"] / REPLAY_SPEED
-                remaining = target - (time.monotonic() - start_time)
-
-                if remaining > 0:
-                    time.sleep(remaining)
-
+            item = json.loads(line)
+            if speed > 0:
+                delay = item["arrival_seconds"] / speed - (time.monotonic() - start)
+                if delay > 0:
+                    time.sleep(delay)
             while True:
                 try:
                     producer.produce(
-                        topic=TOPIC,
-                        key=event["key"],
-                        value=event["value"],
-                        headers={"replay_id": event["replay_id"]},
-                        callback=delivery_callback,
+                        TOPIC, key=item["key"], value=item["value"],
+                        headers=[("replay_id", item["replay_id"])], on_delivery=on_delivery,
                     )
+                    sent += 1
                     break
                 except BufferError:
                     producer.poll(0.1)
-
             producer.poll(0)
-
     pending = producer.flush(30)
-
-    if errors or pending:
-        raise RuntimeError(
-            f"Delivery failed: {errors}, pending={pending}"
-        )
-
-    elapsed = time.monotonic() - start_time
-
+    if errors or pending or delivered != sent:
+        raise RuntimeError(f"Delivery failed: errors={errors}, pending={pending}")
+    elapsed = time.monotonic() - start
     print(f"Delivered events: {delivered}")
     print(f"Elapsed time: {elapsed:.2f} seconds")
-    print(f"Producer rate: {delivered / elapsed:.2f} events/sec")
+    print(f"Producer rate: {delivered / max(elapsed, 1e-9):.2f} events/sec")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--generate", action="store_true")
+    parser.add_argument("--file", default="data/replay.jsonl")
+    parser.add_argument("--speed", type=float, default=float(os.getenv("REPLAY_SPEED", "60")))
+    args = parser.parse_args()
+    if args.generate:
+        write_replay(args.file, int(os.getenv("REPLAY_SEED", "42")),
+                     float(os.getenv("LATE_RATE", "0.05")),
+                     float(os.getenv("MALFORMED_RATE", "0.01")))
+    replay_events(args.file, args.speed)
 
 
 if __name__ == "__main__":
-    replay_events()
+    main()
